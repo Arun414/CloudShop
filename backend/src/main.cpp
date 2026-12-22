@@ -1,65 +1,117 @@
 
 #include <drogon/drogon.h>
-#include <json/json.h>
+
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <string>
+
+std::string getEnv(const char *name, const char *fallback)
+{
+    const char *value = std::getenv(name);
+    return value ? value : fallback;
+}
 
 int main()
 {
-    // Health-check endpoint
+    // Database configuration from environment variables
+    const std::string dbHost = getEnv("DB_HOST", "db");
+    const std::string dbName = getEnv("POSTGRES_DB", "cloudshop");
+    const std::string dbUser = getEnv("POSTGRES_USER", "cloudshop_user");
+    const std::string dbPassword = getEnv("POSTGRES_PASSWORD", "");
+
+    // Create PostgreSQL connection pool
+    drogon::app().createDbClient(
+        "postgresql",
+        dbHost,
+        5432,
+        dbName,
+        dbUser,
+        dbPassword,
+        1,
+        "",
+        "default",
+        false,
+        "",
+        -1.0,
+        false
+    );
+
+    // Health check endpoint
     drogon::app().registerHandler(
         "/health",
-        [](const drogon::HttpRequestPtr&,
-           std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+        [](const drogon::HttpRequestPtr &,
+           std::function<void(const drogon::HttpResponsePtr &)> &&callback)
         {
             Json::Value response;
             response["status"] = "healthy";
             response["application"] = "CloudShop";
 
-            auto httpResponse =
-                drogon::HttpResponse::newHttpJsonResponse(response);
-
-            callback(httpResponse);
+            callback(
+                drogon::HttpResponse::newHttpJsonResponse(response)
+            );
         },
         {drogon::Get}
     );
 
-    // Return all products
+    // Fetch products from PostgreSQL
     drogon::app().registerHandler(
         "/api/products",
-        [](const drogon::HttpRequestPtr&,
-           std::function<void(const drogon::HttpResponsePtr&)>&& callback)
+        [](const drogon::HttpRequestPtr &,
+           std::function<void(const drogon::HttpResponsePtr &)> &&callback)
         {
-            Json::Value products(Json::arrayValue);
+            auto dbClient = drogon::app().getDbClient();
 
-            Json::Value product;
-            product["id"] = 1;
-            product["name"] = "Laptop";
-            product["price"] = 55000;
+            auto responseCallback =
+                std::make_shared<
+                    std::function<void(const drogon::HttpResponsePtr &)>
+                >(std::move(callback));
 
-            products.append(product);
+            dbClient->execSqlAsync(
+                "SELECT id, name, description, price, stock "
+                "FROM products ORDER BY id",
 
-            auto httpResponse =
-                drogon::HttpResponse::newHttpJsonResponse(products);
+                // Successful database query
+                [responseCallback](const drogon::orm::Result &result)
+                {
+                    Json::Value products(Json::arrayValue);
 
-            callback(httpResponse);
-        },
-        {drogon::Get}
-    );
+                    for (const auto &row : result)
+                    {
+                        Json::Value product;
 
-    // Return one product
-    drogon::app().registerHandler(
-        "/api/products/1",
-        [](const drogon::HttpRequestPtr&,
-           std::function<void(const drogon::HttpResponsePtr&)>&& callback)
-        {
-            Json::Value product;
-            product["id"] = 1;
-            product["name"] = "Laptop";
-            product["price"] = 55000;
+                        product["id"] = row["id"].as<int>();
+                        product["name"] = row["name"].as<std::string>();
+                        product["description"] =
+                            row["description"].as<std::string>();
+                        product["price"] = row["price"].as<double>();
+                        product["stock"] = row["stock"].as<int>();
 
-            auto httpResponse =
-                drogon::HttpResponse::newHttpJsonResponse(product);
+                        products.append(product);
+                    }
 
-            callback(httpResponse);
+                    auto response =
+                        drogon::HttpResponse::newHttpJsonResponse(products);
+
+                    (*responseCallback)(response);
+                },
+
+                // Database query error
+                [responseCallback](const drogon::orm::DrogonDbException &e)
+                {
+                    Json::Value error;
+                    error["error"] = "Database query failed";
+
+                    auto response =
+                        drogon::HttpResponse::newHttpJsonResponse(error);
+
+                    response->setStatusCode(
+                        drogon::k500InternalServerError
+                    );
+
+                    (*responseCallback)(response);
+                }
+            );
         },
         {drogon::Get}
     );

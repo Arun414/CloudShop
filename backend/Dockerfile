@@ -3,7 +3,7 @@ FROM ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install build tools and Drogon dependencies
+# Install build tools and database dependencies
 RUN apt-get update && apt-get install -y \
     build-essential \
     cmake \
@@ -13,18 +13,20 @@ RUN apt-get update && apt-get install -y \
     uuid-dev \
     zlib1g-dev \
     libssl-dev \
+    libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Download Drogon and its Trantor submodule
+# Download Drogon framework
 RUN git clone --depth 1 --recurse-submodules \
     https://github.com/drogonframework/drogon.git /tmp/drogon
 
-# Build and install Drogon
+# Build Drogon with PostgreSQL ORM support
 RUN cmake -S /tmp/drogon -B /tmp/drogon/build \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_EXAMPLES=OFF \
     -DBUILD_CTL=OFF \
-    -DBUILD_ORM=OFF \
+    -DBUILD_ORM=ON \
+    -DBUILD_POSTGRESQL=ON \
     -DBUILD_SHARED_LIBS=OFF \
     && cmake --build /tmp/drogon/build -j2 \
     && cmake --install /tmp/drogon/build \
